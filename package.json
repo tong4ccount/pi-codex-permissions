@@ -1,0 +1,20 @@
+{
+  "name": "pi-codex-permissions",
+  "description": "Sandbox-first permissions for Pi with Codex Guardian and manual approvals.",
+  "version": "0.2.3",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tong4ccount/pi-codex-permissions.git"
+  },
+  "type": "module",
+  "pi": { "extensions": ["./index.ts"] },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:ci": "node --test --test-skip-pattern='Pi CLI|Codex isolates' test/*.test.js",
+    "deploy": "node scripts/deploy.mjs"
+  },
+  "engines": { "node": ">=22" },
+  "dependencies": { "@openai/codex": "0.180.0-linux-x64" }
+}

@@ -1,0 +1,27 @@
+node_modules/
+coverage/
+*.log
+
+# Local agent state, configuration and credentials
+/.pi
+/.codex
+/.agents
+/.aws
+/.pi-codex-deployment
+/codex-permissions.json
+/auth.json
+.env
+.env.*
+!.env.example
+.npmrc
+*.pem
+*.key
+
+# Private development notes and transient test artifacts
+/PI-HANDOFF.md
+/codex_remarks.md
+/.catalog-test-*/
+/.deployment-test-*/
+/.external-test-*/
+/pi-smoke-*.pdf
+/pi-codex-permissions-*.zip

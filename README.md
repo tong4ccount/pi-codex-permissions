@@ -1,0 +1,322 @@
+# pi-codex-permissions
+
+A sandbox-first permission extension for [Pi](https://pi.dev/). Routine
+workspace operations run inside the Codex OS sandbox without a model call.
+Use `/permissions` to choose **Approve for me** (Codex Guardian) or **Ask me
+for approval** for escalations. The same approval gate applies to direct
+and nested Codemode calls.
+
+> **Experimental.** This is an independent project, not an official OpenAI
+> extension. It does not sandbox Pi or third-party extensions themselves.
+> Only load trusted extensions. See [Limits](#limits) before installing.
+
+## How permissions work
+
+```mermaid
+flowchart TD
+    A[Pi tool call] --> B{Operation}
+    B -->|Local files or ordinary Bash| C[Codex sandbox: network off]
+    B -->|Bash requesting network| D{Review}
+    D -->|Allow once| E[Codex sandbox: network on for this command]
+    D -->|Deny| F[Blocked]
+    B -->|External tool| G{Provenance and policy}
+    G -->|Unsupported or disabled| F
+    G -->|Review required| H{External review}
+    G -->|Preapproved| I[Trusted host tool outside the sandbox]
+    H -->|Allow once| I
+    H -->|Deny| F
+```
+
+In automatic mode, Guardian reviews eligible calls. Manual mode sends
+required reviews to you. **An approval is not a new sandbox:** external
+tools still run with host permissions. See [External tools](#external-tools)
+and [Sandboxed execution path](#sandboxed-execution-path) for the exact rules.
+
+## Requirements
+
+- Linux x86-64, including WSL, with support for Codex's bundled Bubblewrap.
+- Node.js 22 or later, npm, Python 3 at `/usr/bin/python3`, and Pi on your
+  `PATH`. Tested with Pi 1.11.
+- For Guardian, an existing Pi `openai-codex` login. Manual approvals do not
+  require reviewer credentials.
+
+The lockfile pins Codex 0.180.0 for Linux x86-64. Its recorded Guardian
+review protocol is experimental.
+
+## Install or update the user-wide copy
+
+For a first install, clone the repository in a **trusted terminal outside Pi**:
+
+```bash
+git clone https://github.com/tong4ccount/pi-codex-permissions.git
+cd pi-codex-permissions
+```
+
+For updates, use the same checkout as the original deployment. Review the
+source, lockfile and deployment scripts, then run in the trusted terminal:
+
+```bash
+npm ci --ignore-scripts
+npm test
+npm run deploy
+```
+
+Deploy while idle. In the UI you already use (including Pi Web), run
+`/reload` then `/permissions status`. **Match the Build line to the deployment
+output before using tools.** A new chat alone may reuse an existing process.
+The installer writes a manifest pointing to a versioned subtree containing
+the entire runtime. Changed files give both the entry point and its imports
+new paths. Pi must still rediscover extensions; an explicitly pinned old
+`-e` path or disabled extension discovery will not pick up a new manifest.
+
+If status is stale, run `/codex-permissions-info` in that same UI. It reports
+the loaded build, process ID, module path and registered `/permissions`
+command paths (including any numeric suffixes). It does not read credentials.
+If even that command is missing, this UI has not registered the new build.
+Do not assume a successful deployment proves which code is running.
+
+The deployment is a standalone copy in `~/.pi/agent/extensions/pi-codex-permissions`
+(or under `PI_CODING_AGENT_DIR`). It has its own dependencies, no link to the
+editable source, and no auto-update. Edit the source in Pi; don't run the
+deployment command through a sandboxed tool. Review the source, lockfile and
+deployment scripts before each manual update. The reviewer config lives outside
+this copy. To disable, move the installed directory outside `extensions` and
+reload. That removes this protection.
+
+**Tool coverage:** Bash, read, write and edit keep their sandbox adapters.
+Built-in Codemode delegates each nested call through the same gate as a direct
+call. Other user-installed tools run **outside the sandbox**. Eligible calls
+can be reviewed by Guardian; others default to human confirmation. The hook
+does not prevent extension initialization, background work or access to
+host credentials.
+Install trusted code only.
+
+## Try one isolated session
+
+After installing dependencies and running the tests, start in this
+repository and switch to a **different, trusted project** before launching Pi:
+
+```bash
+extension="$PWD/index.ts"
+cd /path/to/your/project && pi -ne -nbt -e "$extension"
+```
+
+This is a one-session opt-in. It uses Pi's existing accounts and model
+registry, but disables other extensions and native tools before adding the
+adapter's four tools. Use `-e builtin:codemode --tools read,write,edit,bash,codemode`
+as additional arguments for Codemode. Check that the status shows
+`Codex · workspace-write · auto-review` and that `/permissions status` lists the expected chain.
+Stop if the extension fails to load. Do not run this in the extension installation,
+your home directory or an ancestor of the Pi agent directory. To stop using
+this isolated session, exit and launch Pi normally. Normal Pi uses the deployed
+copy if installed.
+
+## Approval mode
+
+Use `/permissions` in Pi to choose who reviews escalations. The footer
+shows the current mode. Dismiss the menu to keep it. Use `/permissions status`
+to inspect the active reviewer chain.
+
+- **Approve for me** (`auto-review`, default): Guardian first for eligible
+  requests. Only sandbox network reviews can fall back to configured Pi models.
+- **Ask me for approval** (`manual`): required reviews go directly to you.
+  No reviewer credentials are accessed. Without a UI, the escalation is denied.
+
+The choice is held in memory. Reloading Pi or changing sessions resets it to
+**Approve for me**. Switching modes cancels pending reviews, not already-running
+commands. Both modes keep ordinary sandboxed operations automatic and leave
+unsupported tools blocked. Neither changes the sandbox's filesystem rules.
+
+### Reading a long approval request
+
+Shell commands and indented JSON use fenced code blocks in every UI mode.
+This preserves line breaks and indentation when Pi Web renders a terminal-style
+dialog as Markdown. Plain terminals display the opening and closing delimiters
+instead of a marker on every line. Agent-supplied reasons appear as unverified
+prose, with markup and link-like tokens shown literally. A standalone Python
+invocation with a quoted heredoc, such as `python3 -I - <<'PY'`, uses Python
+highlighting. The shell wrapper and closing delimiter stay in the same block
+so copying captures the entire command. Mixed scripts retain Bash highlighting.
+URL and search lists use one item per line, and the Markdown
+layout groups short options in a table. On long requests the permission
+boundary appears above the details.
+
+The formatter never shortens the command or arguments. Control characters
+and text-direction overrides are escaped for display. The client controls
+width, scrolling and buttons; check the last line and the ends of long lines
+before approving. This changes presentation only, not what runs or who reviews.
+
+## External tools
+
+In **Approve for me**, the following user-installed tools are eligible for
+Guardian by default:
+
+- `web_search`, `fetch_content` and `source_check` from `npm:pi-web-access`.
+- `read_pdf` from an auto-discovered `extensions/read-pdf.ts` or
+  `extensions/read-pdf/index.ts` in the active agent directory (also `.js`).
+
+For each eligible review, the disposable Codex App Server gets a one-tool
+stdio MCP catalog (`src/catalog.mjs`). It advertises the real input schema but
+rejects execution. The adapter checks the thread's catalog, submits a recorded
+namespaced call, and verifies the response ID and evidence acknowledgment.
+Only Pi can dispatch the approved operation. The review covers one call only.
+
+Guardian receives the current raw user request, exact proposed arguments,
+tool description, source and path, working directory, call IDs and up to four
+recent same-turn tool names, IDs and error flags. Prior tool outputs and
+credentials are not intentionally included. Arguments and prompts can contain
+private data. Use manual mode when you don't want them sent for review.
+The experimental endpoint's billing treatment is not guaranteed.
+
+If evidence or a suitable schema is missing, Guardian is unavailable, or
+policy requires a person, Pi asks you. No shell fallback model reviews host
+calls. A denial, malformed decision, failed catalog verification, cancellation
+or stale request blocks execution. Required confirmations fail closed without
+a UI. Prompts lead with the action and target; internal IDs remain part of
+validation, not the displayed message. Arguments are checked and frozen at the
+hook; other trusted extensions must not rewrite them later. Pi's hook cannot
+guarantee an extension's behavior.
+
+Only tools with user-scoped Pi provenance and an absolute extension path are
+eligible. Unidentified, temporary, project-local and unrelated built-in tools
+remain blocked. So do `ls`, `find`, `grep`, `powershell` and `tool_search`
+pending verified adapters. The PDF reader and `npm:pi-web-access` always
+require review even under preapproval. Web tool activation and cached-result
+access still require a human. Approval is **not** workspace
+isolation: a PDF parser can write a host cache, and web tools can send data to
+other services. This extension does not activate inactive tools.
+
+### Optional audited provider settings
+
+No configuration is needed for the default behavior. To inspect source identities
+in a trusted terminal, run
+`pi -e ./scripts/tool-inventory.js --no-session -p /tool-inventory`.
+Only after auditing a provider, you may add `externalProviders` to the same
+protected configuration as `reviewer`, for example:
+
+```json
+{
+  "reviewer": { "primary": "guardian", "fallback": [] },
+  "externalProviders": [
+    {
+      "source": "auto",
+      "path": "/absolute/path/to/example/index.ts",
+      "mode": "auto",
+      "tools": {
+        "send_report": { "mode": "prompt" },
+        "remove_report": { "enabled": false }
+      }
+    }
+  ]
+}
+```
+
+An exact source and path match opts the provider into annotation-based policy.
+Set `"guardian": true` on an audited provider or tool to allow Guardian review,
+or `false` to require a human for calls needing review. Tool settings override
+provider settings. To force human confirmation even for read-only hints, set
+both `"mode": "prompt"` and `"guardian": false`. This identity is not a code
+signature: recheck it after updates. Disabled
+providers and tools take precedence. Tool mode overrides provider mode, then
+defaults to `auto`. Missing hints require review under `auto` and `writes`.
+
+- `auto`: review non-read-only tools that are destructive or open-world.
+  Even open-world read-only calls can skip this check and disclose data.
+- `writes`: review unless explicitly read-only.
+- `prompt`: require review every time.
+- `approve`: skip ordinary review, including without annotations. This can
+  permit unattended host execution. Never use it for unaudited code.
+
+## Fallback reviewers
+
+By default, Guardian uses Pi's openai-codex OAuth login. No fallback model
+is contacted unless configured. Set `~/.pi/agent/codex-permissions.json`
+(or the same filename in the active Pi agent directory) to e.g.:
+
+```json
+{
+  "reviewer": {
+    "primary": "guardian",
+    "fallback": ["deepseek/deepseek-flash", "local/qwen4-35b"]
+  }
+}
+```
+
+These are examples. Use exact Pi chat model IDs, including the provider.
+Only the first slash separates the provider from the model name. Pi supplies
+the credentials and endpoints. A provider registered by a disabled extension
+will not be available in the isolated session. An empty array disables model
+fallback. Invalid configuration blocks automatic review; manual mode does not use it.
+
+## Sandboxed execution path
+
+```text
+Pi read, write, edit, Bash, user !  --> Codex sandbox (network off)
+Pi Bash with network: true
+  Ask me for approval              --> Ask human, or deny headless
+  Approve for me                   --> Guardian
+                                        | unavailable only
+                                        v
+                                   Pi models in order
+                                        | all unavailable
+                                        v
+                                   Ask human, or deny headless
+
+Allow --> one network-enabled sandboxed Bash invocation
+Deny  --> stop; never ask another model for a different answer
+```
+
+The adapter never automatically reruns a failed shell command. The agent can
+request network access up front or on a new call, with an optional reason.
+Use a harmless prompt like "Create demo.txt and read it back" first.
+A grant covers the entire shell command and its child processes, not just
+one destination. It never grants arbitrary host execution or outside writes.
+On WSL, if `/etc/resolv.conf` resolves to `/mnt/wsl/resolv.conf`, that file is
+mounted read-only for network-approved commands only. No proxy settings are
+passed to the command.
+
+Reviews send the current raw user prompt, command, working directory and reason
+to the reviewer. Only configure fallbacks you trust with this material.
+Guardian runs in a separate disposable App Server; it gets no prior turns or
+workspace snapshot. It assesses a recorded call, not a live Codex agent turn.
+The adapter enforces the result. Pi fallbacks use a separate conservative
+prompt and no tools. Reviewer timeout is 90 seconds each. Only an unavailable
+reviewer (such as a missing login or model, timeout or recognized transport
+failure) advances the chain. A human-only policy decision skips all remaining
+models and requires explicit confirmation, as does missing user evidence.
+Without a UI these requests stop. Cancellation, malformed decisions, unknown
+RPC or provider errors and denials stop without a second vote. A fresh invocation
+requires a fresh review.
+No billing exemption is assumed for the experimental endpoint.
+
+## Limits
+
+- This is a tool adapter, not a sandbox for Pi itself, its UI, other extensions,
+  model providers, or every possible host-side action. Use trusted projects and
+  trusted extensions only. Do not combine with another Bash override.
+- The workspace is readable and writable, including any secrets stored there.
+  Top-level .git, .pi and .codex are configured read-only. The sandbox also
+  exposes Codex's minimal system paths, Codex binaries and the Node bin directory.
+  It does not inherit the host shell's environment or initialization scripts.
+  Some development tools will need additional paths; user home caches, global
+  temporary writes and Git commits are not supported by this prototype.
+- File operations use Python inside the sandbox; reads are capped at 16 MiB.
+  Bash defaults to 120 seconds. Startup overhead includes one Codex process
+  per operation. There is no unsandboxed fallback.
+
+## Testing
+
+Run `npm ci --ignore-scripts` first. The tests use mock models, not real
+accounts or API credits. They verify enforcement and routing, not AI judgment.
+
+- `npm test` runs the full suite, including Pi CLI, Codemode and real Codex
+  isolation checks. Run this on a supported Linux host before deploying.
+- `npm run test:ci` runs the GitHub Actions suite, including a real Codex
+  App Server with a loopback mock reviewer. It skips the Pi CLI and
+  filesystem isolation tests that require a compatible host.
+- Without loopback or nested sandbox support, run
+  `node --test --test-skip-pattern='loopback model|Pi CLI|Codex isolates' test/*.test.js`.
+
+## License
+
+[MIT](LICENSE). Third-party dependencies retain their own licenses.
