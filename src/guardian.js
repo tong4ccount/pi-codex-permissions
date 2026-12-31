@@ -128,7 +128,9 @@ export async function recordedReview(rpc, cwd, request) {
     : { type: 'function_call', name: 'exec_command', call_id: id, arguments: JSON.stringify({
       cmd: request.command, login: false, workdir: request.cwd,
       sandbox_permissions: 'with_additional_permissions', additional_permissions: { network: { enabled: true } },
-      justification: 'One network-enabled Bash command in a writable Pi workspace. ' + request.reason,
+      justification: 'One network-enabled Bash command with host reads and workspace and Pi writes. ' +
+        (request.writeRoot ? 'Additional human-gated write directory: ' + JSON.stringify(request.writeRoot) + '. ' : '') +
+        request.reason,
     }) };
   await rpc('thread/inject_items', { threadId, items: [
     { type: 'message', role: 'user', content: [{ type: 'input_text', text: request.userRequest }] },

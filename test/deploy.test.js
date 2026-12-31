@@ -1,18 +1,41 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { appendFile, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { appendFile, mkdtemp, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
-import { stageBuild } from '../scripts/stage.mjs';
+import { installDefaultPolicy, stageBuild } from '../scripts/stage.mjs';
+import { loadFallback } from '../src/review.js';
 
 async function fixture(t) {
   const dir = await mkdtemp(resolve('.deployment-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test('deployment publishes a private default policy once and never repairs or replaces user policy', async t => {
+  const agent = await fixture(t);
+  const config = join(agent, 'codex-permissions.json');
+  async function install() {
+    const stage = await mkdtemp(join(agent, 'stage-'));
+    try { return await installDefaultPolicy(agent, stage); }
+    finally { await rm(stage, { recursive: true, force: true }); }
+  }
+  const results = await Promise.all([install(), install()]);
+  assert.deepEqual(results.sort(), [false, true]);
+  assert.equal((await stat(config)).mode & 0o777, 0o600);
+  assert.deepEqual(await loadFallback(config), []);
+  assert.deepEqual(JSON.parse(await readFile(config, 'utf8')), {
+    reviewer: { primary: 'guardian', fallback: [] },
+  });
+  for (const existing of ['{"privatePaths":["/example/private"]}', '', '{']) {
+    await writeFile(config, existing);
+    assert.equal(await install(), false);
+    assert.equal(await readFile(config, 'utf8'), existing);
+    if (!existing.endsWith('}')) await assert.rejects(loadFallback(config), SyntaxError);
+  }
+});
 
 async function load(target) {
   const manifest = JSON.parse(await readFile(join(target, 'package.json'), 'utf8'));
@@ -71,14 +94,23 @@ test('Pi CLI discovers the versioned manifest and reports the running build', as
     api: 'openai-completions', baseUrl: 'http://127.0.0.1:1/v1',
     apiKey: 'dummy', models: [{ id: 'unused' }],
   } } }));
-  const run = promisify(execFile)('pi', [
-    '--agent-dir', agent, '--model', 'fake/unused', '--no-mcp', '-nbt', '-ns', '-nc', '-np',
-    '--no-session', '-p', '/codex-permissions-info',
-  ], { cwd: dir, timeout: 15000, env: { HOME: dir, PATH: process.env.PATH, PI_OFFLINE: '1' } });
-  run.child.stdin.end();
-  const { stdout, stderr } = await run;
-  // Pi can route extension diagnostics to stderr in print mode.
-  const report = [stdout, stderr].join('\n');
+  // Print mode uses either stream. A regular file also works in sandboxes
+  // where a Node child cannot write to the parent's socket-backed pipes.
+  const log = join(dir, 'report.txt');
+  const output = await open(log, 'wx', 0o600);
+  let result;
+  try {
+    result = spawnSync('pi', [
+      '--agent-dir', agent, '--model', 'fake/unused', '--no-mcp', '-nbt', '-ns', '-nc', '-np',
+      '--no-session', '-p', '/codex-permissions-info',
+    ], { cwd: dir, timeout: 15000, stdio: ['ignore', output.fd, output.fd],
+      env: { HOME: dir, TMPDIR: dir, PATH: process.env.PATH, PI_OFFLINE: '1' } });
+  } finally {
+    await output.close();
+  }
+  if (result.error) throw result.error;
+  const report = await readFile(log, 'utf8');
+  assert.equal(result.status, 0, report);
   const lines = report.split(/\r?\n/);
   assert.ok(lines.includes('Build: ' + build), report);
   assert.ok(lines.includes('Module: ' + JSON.stringify(join(runtime, 'src/permissions.js'))), report);

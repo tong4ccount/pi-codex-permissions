@@ -15,7 +15,14 @@ and nested Codemode calls.
 ```mermaid
 flowchart TD
     A[Pi tool call] --> B{Operation}
-    B -->|Local files or ordinary Bash| C[Codex sandbox: network off]
+    B -->|Host reads or workspace and Pi writes| C[Codex sandbox: network off]
+    B -->|Web search settings| S[Sanitized JSON]
+    B -->|Reveal request| R{Human confirmation}
+    R -->|Allow once| M[Next model context]
+    R -->|Deny| F
+    B -->|Other writes| W{Human confirmation}
+    W -->|Allow once| C
+    W -->|Deny| F
     B -->|Bash requesting network| D{Review}
     D -->|Allow once| E[Codex sandbox: network on for this command]
     D -->|Deny| F[Blocked]
@@ -79,9 +86,13 @@ The deployment is a standalone copy in `~/.pi/agent/extensions/pi-codex-permissi
 (or under `PI_CODING_AGENT_DIR`). It has its own dependencies, no link to the
 editable source, and no auto-update. Edit the source in Pi; don't run the
 deployment command through a sandboxed tool. Review the source, lockfile and
-deployment scripts before each manual update. The reviewer config lives outside
-this copy. To disable, move the installed directory outside `extensions` and
-reload. That removes this protection.
+deployment scripts before each manual update. The installer creates a private
+`codex-permissions.json` in the agent directory only if absent, with Guardian
+and no fallback models. It never replaces an existing policy. Keep this file
+in place: Codex temporarily creates an empty mount point for a missing
+read-only file, which can break concurrent policy reads. To disable, move
+the installed directory outside `extensions` and reload. That removes this
+protection.
 
 **Tool coverage:** Bash, read, write and edit keep their sandbox adapters.
 Built-in Codemode delegates each nested call through the same gate as a direct
@@ -101,11 +112,15 @@ extension="$PWD/index.ts"
 cd /path/to/your/project && pi -ne -nbt -e "$extension"
 ```
 
+For parallel calls without deploying, first ensure the agent directory has
+a valid `codex-permissions.json` (the default is `{"reviewer":{"fallback":[]}}`).
+Do not overwrite an existing policy.
+
 This is a one-session opt-in. It uses Pi's existing accounts and model
 registry, but disables other extensions and native tools before adding the
 adapter's four tools. Use `-e builtin:codemode --tools read,write,edit,bash,codemode`
 as additional arguments for Codemode. Check that the status shows
-`Codex · workspace-write · auto-review` and that `/permissions status` lists the expected chain.
+`Codex · workspace and Pi writes · auto-review` and that `/permissions status` lists the expected chain.
 Stop if the extension fails to load. Do not run this in the extension installation,
 your home directory or an ancestor of the Pi agent directory. To stop using
 this isolated session, exit and launch Pi normally. Normal Pi uses the deployed
@@ -146,10 +161,120 @@ and text-direction overrides are escaped for display. The client controls
 width, scrolling and buttons; check the last line and the ends of long lines
 before approving. This changes presentation only, not what runs or who reviews.
 
-## Global customization
+## Filesystem permissions
 
-The sandbox never gets write access to your Pi profile. Instead, the agent
-can draft Markdown inside the workspace. While Pi is idle, **you** run
+The same native Codex profile applies to Bash, user shell commands and the
+file tools. Switching reviewer modes does not change these boundaries.
+
+| Operation | Default |
+| --- | --- |
+| Read ordinary files inside or outside the workspace | Automatic, subject to OS access |
+| Write to the workspace or the active Pi agent directory | Automatic |
+| Write to the user-owned Pi launcher package when recognized | Automatic |
+| Write elsewhere | Human confirmation for one operation |
+| Read active web search settings with Pi's read tool | Sanitized JSON, no prompt |
+| Reveal a field or the entire web search configuration to the model | Human confirmation for each disclosure |
+| Direct sandbox access to masked credentials, including writes | Denied |
+| Modify the installed permissions extension or its policy | Denied |
+
+The agent directory comes from Pi (normally `~/.pi/agent`). The package
+grant applies only to the canonical launcher under an npm installation of
+`@agegr/pi-web` or `@earendil-works/pi-coding-agent`, not the whole Node
+installation. Other SDK hosts do not receive an automatic application grant.
+Bash still gets a disposable home and sanitized environment; use absolute
+paths. Reading installed docs does not require network access.
+
+**Trust boundary:** automatic Pi writes include instructions, skills,
+templates and executable code. Only use this with trusted projects. Review
+changes before reloading or restarting Pi. The filesystem masks protect direct
+access through sandboxed tools, not what code loaded later by the host can do.
+A network-approved process can send data from any readable file.
+
+### Outside writes
+
+For `write` and `edit`, Pi displays the final path and proposed file contents.
+Missing parent creation is deferred until approval. Only the fixed Python
+writer gets the necessary parent directory mount. It never runs a user command.
+For Bash, request `writeRoot` **before execution**, naming one existing absolute
+directory. Approval covers that directory and its descendants for the command
+and its children, including deletion. Use the narrowest directory possible.
+Do not request a symlink, the whole home directory or a system root.
+
+```js
+await tools.bash({
+  command: "cp report.txt /some/existing/export-directory/",
+  writeRoot: "/some/existing/export-directory"
+})
+```
+
+No command is replayed after a denial. Without `writeRoot`, an unapproved
+outside write fails in the OS sandbox, including for user shell commands.
+These approvals always require a UI. A combined network request still needs
+the ordinary network review as well.
+
+### Protected paths
+
+Pi authentication, model and MCP credential files, web search credentials
+and standard credential stores such as SSH, GnuPG, AWS, GitHub CLI and Codex
+authentication are masked. The installed permission package, its
+`codex-permissions.json`, and Pi's global settings and trust files stay
+read-only. See `src/filesystem.js` for exact paths. Masks are path-based;
+they cannot recognize secrets in arbitrary files, copies, history or logs.
+Use `privatePaths` in the protected configuration to hide additional files
+or directories, with absolute paths and no globs. Merge with existing keys:
+
+```json
+{ "privatePaths": ["/absolute/path/to/private-data"] }
+```
+
+Run `node scripts/check-filesystem.mjs` in the terminal used to start Pi Web.
+It compares sandboxed file and Bash reads of the installed manifests, README,
+documentation and an example, and reports the package versions. Pass the
+absolute Pi Web package directory as its argument for nonstandard layouts.
+After a manual deployment, run `/reload` and check `/permissions status`.
+A new chat alone may not load the new extension.
+
+### Web search credentials
+
+Ask the agent to read `~/.pi/agent/web-search.json` normally. The trusted
+reader returns a **sanitized view**, not the original file. It preserves
+recognized provider names, modes, flags and bounded counts. Known sensitive
+fields such as `exaApiKey` and `proxy` become `[REDACTED]`. Unknown names and
+subtrees collapse into one placeholder. A masked field means the key exists,
+not that the credential works. Never use this view as replacement file content.
+
+If the model genuinely needs a value, ask in plain language, for example:
+“Request the actual exaApiKey field from web-search.json. Don't print it.”
+The agent requests `read` with `reveal: "exaApiKey"`. Alternatively, while Pi
+is idle, run:
+
+```text
+/reveal ~/.pi/agent/web-search.json exaApiKey
+```
+
+**Omitting the field in the command requests the entire file**, equivalent to
+`reveal: "*"`. A field selects one top-level property including any nested
+values. No line ranges. Both routes ask you in either approval mode. Neither
+Guardian nor a fallback model can authorize the request. No UI means denial.
+
+The command starts a turn. Only a non-secret marker goes into Pi's history;
+the reader inserts the value into the outgoing context once, not into the
+tool result, Codemode script, or permission prompt. Subsequent reads still
+return the sanitized view. **Disclosure is irreversible.** The provider,
+request logging, retries, caches and trusted extensions may retain the data.
+A model could also repeat it in a response or tool call that Pi saves.
+
+Only the active agent directory's exact `web-search.json` is supported. Use
+its absolute path for a custom profile. It must be a user-owned, regular
+UTF-8 JSON object file up to 128 KiB with no links or group or world write
+access. An explicit `privatePaths` mask blocks both views. No general
+credential read, edit, write or Bash grant is created. Other masked files
+such as `auth.json` stay blocked. This does not scan ordinary files for secrets.
+
+## Optional reviewed customization
+
+You can edit global instructions directly. For an explicit manual review
+instead, draft Markdown inside the workspace. While Pi is idle, **you** run
 `/apply-customization` with the destination relative to the active agent
 directory (normally `~/.pi/agent`). Review the exact text and path in the
 confirmation dialog. Only approve if you trust the change across projects.
@@ -163,7 +288,7 @@ confirmation dialog. Only approve if you trust the change across projects.
 This is an interactive command, **not a model-callable tool**. Even in
 **Approve for me**, it requires a separate confirmation every time. The
 extension reads the draft in the sandbox, checks both files again before
-applying, and does not grant the model general profile access. For replacements
+applying. This command does not change the sandbox grants. For replacements
 the dialog includes both versions. Switching modes, changing sessions, or
 declining cancels the request. Run `/reload` after approval. Drafts stay in
 your workspace; ignore `/.pi-customize/` in other projects or remove drafts
@@ -177,9 +302,8 @@ to 128 KiB after appending. Linked targets, executable files and group- or
 world-writable destinations are rejected. New and updated files are private
 to the user. Do not edit the destination concurrently from other applications.
 
-No scripts, extensions, settings, authentication files or permission policies
-are accepted. Develop executable extensions in the workspace, then review
-and install them separately from a trusted terminal.
+This optional command does not accept scripts, extensions, settings,
+authentication files or permission policies.
 
 ## Workspace metadata and Git
 
@@ -330,10 +454,9 @@ The adapter never automatically reruns a failed shell command. The agent can
 request network access up front or on a new call, with an optional reason.
 Use a harmless prompt like "Create demo.txt and read it back" first.
 A grant covers the entire shell command and its child processes, not just
-one destination. It never grants arbitrary host execution or outside writes.
-On WSL, if `/etc/resolv.conf` resolves to `/mnt/wsl/resolv.conf`, that file is
-mounted read-only for network-approved commands only. No proxy settings are
-passed to the command.
+one destination. Network authorization alone never grants additional writes.
+On WSL, the resolver is readable under the host read policy, but network
+access is still off by default. No proxy settings are passed to the command.
 
 Reviews send the current raw user prompt, command, working directory and reason
 to the reviewer. Only configure fallbacks you trust with this material.
@@ -354,13 +477,12 @@ No billing exemption is assumed for the experimental endpoint.
 - This is a tool adapter, not a sandbox for Pi itself, its UI, other extensions,
   model providers, or every possible host-side action. Use trusted projects and
   trusted extensions only. Do not combine with another Bash override.
-- The workspace is readable and writable, including any secrets stored there.
-  Native Codex restrictions still apply. The sandbox also
-  exposes Codex's minimal system paths, Codex binaries and the Node bin directory.
-  It does not inherit the host shell's environment or initialization scripts.
-  Some development tools will need additional paths; user home caches, global
-  temporary writes and global Git configuration are not exposed.
-- File operations use Python inside the sandbox; reads are capped at 16 MiB.
+- Host files are readable except for protected paths and OS restrictions.
+  The sandbox does not inherit the host shell environment, home directory
+  setting or initialization scripts. Cache and temporary writes outside
+  automatic write roots need a separate grant.
+- Ordinary file operations use Python inside the sandbox; reads are capped at
+  16 MiB. The trusted web search reader is a separate, fixed-path operation.
   Bash defaults to 120 seconds. Startup overhead includes one Codex process
   per operation. There is no unsandboxed fallback.
 
@@ -374,6 +496,10 @@ accounts or API credits. They verify enforcement and routing, not AI judgment.
 - `npm run test:ci` runs the GitHub Actions suite, including a real Codex
   App Server with a loopback mock reviewer. It skips the Pi CLI and
   filesystem isolation tests that require a compatible host.
+- `node scripts/check-credentials.mjs` tests the staged extension against Pi
+  Web's installed SDK with an in-memory mock model, simulated approvals and
+  synthetic credentials. Pass the Pi Web package directory for a nonstandard
+  installation.
 - Without loopback or nested sandbox support, run
   `node --test --test-skip-pattern='loopback model|Pi CLI|Codex isolates' test/*.test.js`.
 

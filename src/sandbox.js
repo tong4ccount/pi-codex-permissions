@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
-import { lstatSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+import { checkPath, contains, filesystem, mountRules, writePlan } from './filesystem.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const vendor = join(root, 'node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl');
@@ -20,10 +22,6 @@ export async function withHome(config, run) {
   }
 }
 
-function contains(base, path) {
-  return base === '/' || path === base || path.startsWith(base + '/');
-}
-
 export function workspace(cwd, agentDir) {
   const work = realpathSync(cwd);
   const protectedPaths = [realpathSync(root), process.execPath, homedir(), '/tmp', '/usr', '/etc',
@@ -37,40 +35,44 @@ export function workspace(cwd, agentDir) {
   return work;
 }
 
-export function profile(cwd, network) {
-  const rules = new Map([[':minimal', 'read'], [vendor, 'read'], [dirname(process.execPath), 'read'],
-    [cwd, 'write']]);
-  // Codex protects these names even under a writable root. Include missing
-  // directories for git init, but never grant a symlink or a gitfile's target.
-  for (const name of ['.git', '.codex']) {
-    const path = join(cwd, name);
-    const entry = lstatSync(path, { throwIfNoEntry: false });
-    if (!entry || entry.isDirectory()) rules.set(path, 'write');
-  }
-  // WSL links /etc/resolv.conf outside Codex's minimal filesystem. Never
-  // grant a path chosen by an arbitrary symlink, or expose the rest of /mnt/wsl.
-  if (network === true) {
-    const resolver = '/mnt/wsl/resolv.conf';
-    try {
-      if (realpathSync('/etc/resolv.conf') === resolver) rules.set(resolver, 'read');
-    } catch (err) {
-      if (err.code !== 'ENOENT') throw err;
-    }
-  }
+export function profile(cwd, network, access = {}, grant) {
+  const rules = mountRules(filesystem(cwd, access), grant);
   return ['default_permissions = "pi"', '[permissions.pi.filesystem]',
     ...Array.from(rules, ([p, access]) => JSON.stringify(p) + ' = "' + access + '"'),
     '[permissions.pi.network]', 'enabled = ' + (network === true)].join('\n');
 }
 
-// Resolve policy only in our private Codex home. Enter the project *inside* the sandbox.
-export async function run(cwd, argv, { signal, network = false, input, onData, timeout = 120 } = {}) {
+export function run(cwd, argv, options) {
+  return execute(cwd, argv, options);
+}
+
+// Only the fixed writer can request a file grant. Bash must name its scope
+// before launch. No command is rerun on failure or outside the sandbox.
+async function execute(cwd, argv, { signal, network = false, input, onData, timeout = 120,
+  access = {} } = {}, request) {
   signal?.throwIfAborted();
-  if (workspace(cwd) !== cwd) throw new Error('Workspace changed');
-  const config = profile(cwd, network);
+  const verify = () => {
+    if (workspace(cwd, access.agentDir) !== cwd) throw new Error('Workspace changed');
+    return request && writePlan(filesystem(cwd, access), request);
+  };
+  const grant = verify();
+  if (grant) {
+    if (!access.confirm || await access.confirm(Object.freeze(request)) !== true) {
+      throw new Error('Outside write requires explicit human approval');
+    }
+    signal?.throwIfAborted();
+  }
+  const config = profile(cwd, network, access, grant);
+  if (grant && request.kind === 'file') {
+    // Anchor the single-file helper to its approved parent. Do not follow a
+    // replaced intermediate directory or open any other existing inode.
+    argv = [...argv, grant.parent, String(grant.dev), String(grant.ino),
+      ...(grant.target ?? []).map(String)];
+  }
   return withHome(config, async (home, env) => {
     signal?.throwIfAborted();
-    // Preparing the private home involved asynchronous filesystem operations.
-    if (workspace(cwd) !== cwd || profile(cwd, network) !== config) {
+    if (grant) access.check?.();
+    if (!isDeepStrictEqual(verify(), grant) || profile(cwd, network, access, grant) !== config) {
       throw new Error('Workspace permissions changed during sandbox setup');
     }
     env.PATH = dirname(process.execPath) + ':' + env.PATH;
@@ -123,30 +125,76 @@ export async function run(cwd, argv, { signal, network = false, input, onData, t
   });
 }
 
-export function bashOps(work, network = false) {
+export function bashOps(work, network = false, access = {}, writeRoot) {
   return { exec(command, _cwd, { onData, timeout, signal }) {
-    return run(work, [...shell, command], { network, onData, timeout, signal });
+    const request = writeRoot === undefined ? undefined :
+      { kind: 'bash', path: writeRoot, cwd: work, command, network };
+    return execute(work, [...shell, command], { network, access, onData, timeout, signal }, request);
   } };
 }
 
-// Pi still computes the edits. All actual file I/O goes through the same sandbox as Bash.
+// Pi computes edits. This helper alone sees the extra parent mount for an
+// approved file. No user imports, shell interpolation, or writable bytecode.
 const helper = `import sys, os, shutil
-op, path = sys.argv[1:]
+op, path = sys.argv[1:3]
+def approved_write():
+    parent, dev, ino, *expected = sys.argv[3:]
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(parent, flags)
+    st = os.fstat(fd)
+    if (st.st_dev, st.st_ino) != (int(dev), int(ino)):
+        sys.exit('Write directory changed')
+    parts = os.path.relpath(path, parent).split('/')
+    if '..' in parts: sys.exit('Invalid write target')
+    for part in parts[:-1]:
+        if op == 'create':
+            try: os.mkdir(part, dir_fd=fd)
+            except FileExistsError: pass
+        child = os.open(part, flags, dir_fd=fd)
+        os.close(fd)
+        fd = child
+    flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    if not expected: flags |= os.O_CREAT | os.O_EXCL
+    with os.fdopen(os.open(parts[-1], flags, 0o600, dir_fd=fd), 'wb') as f:
+        st = os.fstat(f.fileno())
+        if st.st_nlink != 1 or (expected and [st.st_dev, st.st_ino, st.st_ctime_ns] != list(map(int, expected))):
+            sys.exit('Write target changed')
+        f.truncate(0)
+        shutil.copyfileobj(sys.stdin.buffer, f)
 try:
-    if op == 'access': os.stat(path)
+    if len(sys.argv) > 3: approved_write()
+    elif op == 'access': os.stat(path)
     elif op == 'mkdir': os.makedirs(path, exist_ok=True)
     elif op == 'read':
         with open(path, 'rb') as f: shutil.copyfileobj(f, sys.stdout.buffer)
-    elif op == 'write':
+    elif op in ('write', 'create'):
+        if op == 'create': os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, 'wb') as f: shutil.copyfileobj(sys.stdin.buffer, f)
 except FileNotFoundError:
     sys.exit(44)`;
 
-export function fileOps(work, signal) {
+export function fileOps(work, signal, access = {}) {
+  let pendingParent;
   async function call(op, path, input) {
-    if (!contains(work, resolve(path))) throw new Error('Outside workspace: ' + path);
-    const result = await run(work, ['/usr/bin/python3', '-I', '-c', helper, op, path], { input, signal });
-    if (result.exitCode === 44) throw Object.assign(new Error('Not found: ' + path), { code: 'ENOENT' });
+    const target = resolve(work, path);
+    const write = op === 'write' || op === 'mkdir';
+    const local = checkPath(filesystem(work, access), target, write);
+    if (access.draftOnly && (!local || !contains(work, target) || !contains(work, realpathSync(target)))) {
+      throw new Error('Customization drafts must stay inside the workspace');
+    }
+    // Pi calls mkdir before write. Defer any outside directory creation so
+    // the user sees the exact filename and content before any side effects.
+    if (op === 'mkdir' && !local) {
+      if (!access.confirm) throw new Error('Outside write requires explicit human approval');
+      pendingParent = target;
+      return;
+    }
+    const request = op === 'write' ? { kind: 'file', path: target, cwd: work, content: input } : undefined;
+    if (request && pendingParent === dirname(target)) op = 'create';
+    pendingParent = undefined;
+    const result = await execute(work, ['/usr/bin/python3', '-I', '-B', '-S', '-c', helper, op, target],
+      { input, signal, access }, request);
+    if (result.exitCode === 44) throw Object.assign(new Error('Not found: ' + target), { code: 'ENOENT' });
     if (result.exitCode !== 0) throw new Error(result.stderr || 'Sandbox file operation failed');
     return result.stdout;
   }

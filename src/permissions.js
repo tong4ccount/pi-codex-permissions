@@ -1,7 +1,7 @@
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { guardian } from './guardian.js';
-import { networkPrompt } from './prompts.js';
+import { networkPrompt, writePrompt } from './prompts.js';
 import { decide, loadFallback } from './review.js';
 
 // Identify the running module, not whatever a later deployment put on disk.
@@ -14,12 +14,43 @@ const labels = { 'auto-review': 'Approve for me', manual: 'Ask me for approval' 
 export function registerPermissions(pi, configFile) {
   let mode = 'auto-review';
   let lifetime = new AbortController();
+  let queue = Promise.resolve();
+
+  function confirm(ctx, prompt, signal, check) {
+    const task = queue.then(() => {
+      signal.throwIfAborted();
+      check?.();
+      if (!ctx.hasUI) return false;
+      return ctx.ui.confirm(prompt.title, prompt.message, { timeout: 90000, signal });
+    });
+    queue = task.then(() => {}, () => {});
+    return task;
+  }
+
+  // An outside write is always a human decision, even in automatic mode.
+  function writeApproval(ctx, toolSignal, valid) {
+    const signal = toolSignal ? AbortSignal.any([toolSignal, lifetime.signal]) : lifetime.signal;
+    const check = () => {
+      signal.throwIfAborted();
+      if (!valid()) throw new Error('Write context changed');
+    };
+    return {
+      check,
+      async confirm(request) {
+        check();
+        if (!ctx.hasUI) return false;
+        const result = await confirm(ctx, writePrompt(request, ctx.mode), signal, check);
+        check();
+        return result === true;
+      },
+    };
+  }
 
   function setMode(next, ctx) {
     lifetime.abort();
     lifetime = new AbortController();
     mode = next;
-    ctx.ui.setStatus('codex-permissions', 'Codex · workspace-write · ' + mode);
+    ctx.ui.setStatus('codex-permissions', 'Codex · workspace and Pi writes · ' + mode);
   }
 
   pi.on('session_start', (_, ctx) => setMode('auto-review', ctx));
@@ -52,9 +83,11 @@ export function registerPermissions(pi, configFile) {
         const chain = mode === 'manual' ? 'Human confirmation only'
           : ['Guardian', ...await loadFallback(configFile), 'human confirmation'].join(' → ');
         if (!signal.aborted) ctx.ui.notify(
-          'Codex · workspace-write · ' + labels[mode] + '\nNetwork: ' + chain +
+          'Codex · workspace and Pi writes · ' + labels[mode] + '\nNetwork: ' + chain +
           '\nExternal reviews: ' + (mode === 'manual' ? 'human confirmation only'
             : 'Guardian for eligible tools, otherwise human confirmation') +
+          '\nFiles: host reads except protected paths; workspace and Pi writes; other writes ask you' +
+          '\nWeb search settings: redacted by default; reveal requires your confirmation' +
           '\nBuild: ' + build + '\n' + configFile, 'info');
         return;
       }
@@ -81,12 +114,11 @@ export function registerPermissions(pi, configFile) {
     const decision = await decide({
       request, signal, mode: current, ...reviewers,
       confirm: ctx.hasUI ? (_, reason) => {
-        const { title, message } = networkPrompt(request, reason, ctx.mode);
-        return ctx.ui.confirm(title, message, { timeout: 90000, signal });
+        return confirm(ctx, networkPrompt(request, reason, ctx.mode), signal);
       } : undefined,
     });
     signal.throwIfAborted();
     return decision;
   }
-  return { reviewNetwork, approvalSignal: () => lifetime.signal, approvalMode: () => mode };
+  return { reviewNetwork, writeApproval, confirm, approvalSignal: () => lifetime.signal, approvalMode: () => mode };
 }

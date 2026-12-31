@@ -16,11 +16,13 @@ coverage/
 .env.*
 !.env.example
 .npmrc
+.netrc
 *.pem
 *.key
 
 # Private development notes and transient test artifacts
 /PI-HANDOFF.md
+/PERMISSIONS-HANDOFF.md
 /codex_remarks.md
 /.catalog-test-*/
 /.deployment-test-*/

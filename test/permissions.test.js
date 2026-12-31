@@ -10,7 +10,7 @@ const request = { userRequest: 'Get public docs', command: 'curl https://example
 function session(config = new URL('./absent-config.json', import.meta.url)) {
   const events = {}, statuses = [], notices = [], prompts = [];
   const commands = {};
-  const { reviewNetwork: review } = registerPermissions({
+  const { reviewNetwork: review, writeApproval } = registerPermissions({
     on(name, handler) { events[name] = handler; },
     registerCommand(name, spec) { commands[name] = spec.handler; },
     getCommands: () => [
@@ -33,6 +33,7 @@ function session(config = new URL('./absent-config.json', import.meta.url)) {
   };
   events.session_start({}, ctx);
   return { ctx, events, statuses, notices, prompts, review: signal => review(request, ctx, signal),
+    writes: (valid = () => true) => writeApproval(ctx, undefined, valid),
     status: () => commands.permissions('status', ctx),
     info: () => commands['codex-permissions-info']('', ctx),
     choose(choice) {
@@ -58,7 +59,7 @@ test('build info identifies both permission commands, independently of status an
 
 test('selector updates the footer and chain, dismiss preserves mode, reload resets it', async () => {
   const s = session();
-  assert.match(s.statuses.at(-1), /workspace-write · auto-review$/);
+  assert.match(s.statuses.at(-1), /workspace and Pi writes · auto-review$/);
   await s.status();
   assert.match(s.notices.at(-1), /Guardian → human confirmation/);
   assert.match(s.notices.at(-1), /External reviews: Guardian for eligible tools/);
@@ -67,7 +68,7 @@ test('selector updates the footer and chain, dismiss preserves mode, reload rese
   await s.choose(undefined);
   await s.status();
   assert.match(s.notices.at(-1), /Human confirmation only/);
-  assert.match(s.statuses.at(-1), /workspace-write · manual$/);
+  assert.match(s.statuses.at(-1), /workspace and Pi writes · manual$/);
   await s.choose(auto);
   assert.match(s.statuses.at(-1), /auto-review$/);
   await s.choose(manual);
@@ -134,15 +135,54 @@ test('switching to manual aborts pending AI review; switching back restores norm
   assert.match(s.prompts[0].message, /Reviewers unavailable/);
 });
 
+test('outside writes always ask a human and show exact content, directory and command', async () => {
+  const s = session();
+  const file = { kind: 'file', cwd: '/project', path: '/elsewhere/note', content: 'hello\n```\n## injected' };
+  Object.defineProperty(s.ctx, 'modelRegistry', { get() { assert.fail('reviewer used'); } });
+  assert.equal(await s.writes().confirm(file), true);
+  assert.ok(s.prompts[0].message.includes('````text\n' + file.content + '\n````'));
+  assert.ok(s.prompts[0].message.includes(file.path));
+  await s.choose(manual);
+  const cmd = { kind: 'bash', cwd: '/project', path: '/elsewhere', command: 'echo x\necho last', network: true };
+  assert.equal(await s.writes().confirm(cmd), true);
+  assert.ok(s.prompts[1].message.includes(cmd.command));
+  assert.ok(s.prompts[1].message.includes(cmd.path));
+  assert.match(s.prompts[1].message, /Network access is also enabled/);
+  s.ctx.ui.confirm = async () => undefined;
+  assert.equal(await s.writes().confirm(file), false);
+  s.ctx.hasUI = false;
+  s.ctx.ui.confirm = () => assert.fail('headless prompt');
+  assert.equal(await s.writes().confirm(file), false);
+});
+
+test('write confirmations serialize and discard stale, queued and cancelled decisions', async () => {
+  const s = session();
+  const file = { kind: 'file', cwd: '/project', path: '/outside/test', content: 'a' };
+  const answer = Promise.withResolvers(), started = Promise.withResolvers();
+  let shown = 0, valid = true;
+  s.ctx.ui.confirm = async () => { shown++; started.resolve(); return answer.promise; };
+  const first = s.writes(() => valid).confirm(file);
+  await started.promise;
+  const second = s.writes(() => valid).confirm(file);
+  valid = false;
+  answer.resolve(true);
+  await Promise.all([first, second].map(p => assert.rejects(p, /context changed/)));
+  assert.equal(shown, 1);
+  const old = s.writes();
+  await s.choose(manual);
+  await assert.rejects(old.confirm(file), { name: 'AbortError' });
+});
+
 test('late confirmation cannot authorize after mode change, cancellation or shutdown', async () => {
   for (const action of ['switch', 'cancel', 'shutdown']) {
     const s = session();
     await s.choose(manual);
     const controller = new AbortController();
     const answer = Promise.withResolvers();
-    let dialogSignal;
-    s.ctx.ui.confirm = (_, __, opts) => { dialogSignal = opts.signal; return answer.promise; };
+    const shown = Promise.withResolvers();
+    s.ctx.ui.confirm = (_, __, opts) => { shown.resolve(opts.signal); return answer.promise; };
     const pending = s.review(controller.signal);
+    const dialogSignal = await shown.promise;
     if (action === 'switch') await s.choose(auto);
     if (action === 'cancel') controller.abort();
     if (action === 'shutdown') s.events.session_shutdown();

@@ -42,6 +42,21 @@ function block(text, language) {
   return fence + language + '\n' + body + '\n' + fence;
 }
 
+export function revealPrompt({ path, field, provider, model, cwd, command }) {
+  return {
+    title: field === '*' ? 'Reveal the entire credential file to AI?' : 'Reveal one credential field to AI?',
+    message: [
+      'File: ' + inline(path) + '  \n' +
+        (field === '*' ? 'Scope: ALL fields, including all credentials' : 'Field (including nested values): ' + inline(field)),
+      'Model: ' + inline(model) + '  \nProvider: ' + inline(provider) + '  \nWorkspace: ' + inline(cwd),
+      command ? 'Requested with the reveal command.' : 'Requested by the agent. Only your confirmation can release this data.',
+      'This sends unredacted data to the model. The provider may retain it, and model replies or tool calls ' +
+        'could expose it in session history. Disclosure cannot be undone.',
+      'Next model context only. No ongoing file access.',
+    ].join('\n\n'),
+  };
+}
+
 export function customizationPrompt(path, before, after, append) {
   const action = before === null ? 'Create' : append ? 'Append to' : 'Replace';
   const sections = [
@@ -154,16 +169,39 @@ function standalonePython(lines) {
   return end > 1 && lines.slice(end + 1).every(line => line === '');
 }
 
-export function networkPrompt({ cwd, command, reason: purpose }, reason, mode) {
+export function networkPrompt({ cwd, command, reason: purpose, writeRoot }, reason, mode) {
   const md = mode !== 'tui';
   const sections = [];
   if (purpose) sections.push(label('Agent’s reason (unverified):', md) + ' ' + prose(purpose));
   const folder = label('Folder:', md) + ' ' + inline(cwd);
-  let access = 'Network for this command and its children. Workspace writes stay enabled.';
+  let access = 'Network for this command and its children. Can read host files and write to the workspace and Pi.';
   if (reason === 'policy') access += ' Policy requires human approval.';
   if (reason === 'context') access += ' Not enough context for automatic review.';
   if (reason === 'unavailable') access += ' Reviewers unavailable.';
   sections.push(folder + '  \n' + label('Access:', md) + ' ' + access);
+  if (writeRoot) sections.push('Additional write request (separate confirmation): ' + inline(writeRoot));
+  sections.push(commandBlock(command, md));
+  return { title: 'Allow network access for this command once?', message: sections.join('\n\n') };
+}
+
+export function writePrompt(request, mode) {
+  const { kind, path, cwd, content, command, network } = request;
+  const file = kind === 'file';
+  const sections = ['Workspace: ' + inline(cwd), (file ? 'File: ' : 'Directory: ') + inline(path)];
+  if (file) {
+    sections.push('Create or overwrite this file once, including any missing parent directories.',
+      'Full resulting content (' + Buffer.byteLength(content) + ' bytes):\n\n' + block(content, 'text'));
+  } else {
+    sections.push('This command and its children may create, change or delete files throughout this directory. ' +
+      (network ? 'Network access is also enabled.' : 'Network access is disabled.'),
+      commandBlock(command, mode !== 'tui'));
+  }
+  return { title: file ? 'Allow this outside file write once?' : 'Allow extra directory writes once?',
+    message: sections.join('\n\n') };
+}
+
+function commandBlock(command, md) {
+  const sections = [];
   const lines = command.split('\n');
   const python = standalonePython(lines);
   const name = python ? 'Bash command with embedded Python' : 'Command';
@@ -172,5 +210,5 @@ export function networkPrompt({ cwd, command, reason: purpose }, reason, mode) {
     sections.push('Long command — check the end of each line before approving.');
   }
   sections.push(label(heading, md) + '\n\n' + block(command, python ? 'python' : 'bash'));
-  return { title: 'Allow network access for this command once?', message: sections.join('\n\n') };
+  return sections.join('\n\n');
 }

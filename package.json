@@ -1,7 +1,7 @@
 {
   "name": "pi-codex-permissions",
   "description": "Sandbox-first permissions for Pi with Codex Guardian and manual approvals.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "license": "MIT",
   "repository": {

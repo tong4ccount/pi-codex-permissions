@@ -1,7 +1,7 @@
 // Run manually from a trusted terminal, never as a Pi startup hook.
 import { execFileSync } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { stageBuild } from './stage.mjs';
+import { installDefaultPolicy, stageBuild } from './stage.mjs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,6 +32,9 @@ try {
   await writeFile(join(next, marker), source + '\n');
   execFileSync('npm', ['ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--no-fund'],
     { cwd: runtime, stdio: 'inherit' });
+  if (await installDefaultPolicy(agent, stage)) {
+    console.log('Created default policy at ' + join(agent, 'codex-permissions.json'));
+  }
   if (current) {
     await rename(target, old);
     restorePending = true;

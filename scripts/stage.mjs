@@ -1,10 +1,29 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const files = ['index.ts', 'src/bridge.js', 'src/catalog.mjs', 'src/customize.js', 'src/external.js', 'src/guardian.js',
+const files = ['index.ts', 'src/bridge.js', 'src/catalog.mjs', 'src/customize.js', 'src/external.js',
+  'src/credentials.js', 'src/filesystem.js', 'src/guardian.js',
   'src/permissions.js', 'src/policy.js', 'src/prompts.js', 'src/review.js', 'src/sandbox.js',
   'package.json', 'package-lock.json', 'README.md', 'LICENSE'];
+
+// Codex temporarily creates empty files for missing read-only mounts. Give
+// concurrent calls a stable policy file before the first sandbox starts.
+// The staging directory is private and on the same filesystem as the profile.
+export async function installDefaultPolicy(agent, stage) {
+  const name = 'codex-permissions.json';
+  const draft = join(stage, name);
+  const defaults = { reviewer: { primary: 'guardian', fallback: [] } };
+  await writeFile(draft, JSON.stringify(defaults, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  try {
+    // Publish a complete file atomically, never replacing a user's policy.
+    await link(draft, join(agent, name));
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    return false;
+  }
+  return true;
+}
 
 // Stage a normal, self-contained extension in a build-specific directory.
 // Changing the entry path alone would leave all its relative imports cached.

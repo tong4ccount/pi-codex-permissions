@@ -115,7 +115,7 @@ export function registerCustomization(pi, {
         };
         const source = join(cwd, '.pi-customize', name);
         const readDraft = async () => {
-          const bytes = await operations(cwd, signal).readFile(source).catch(() => {
+          const bytes = await operations(cwd, signal, { agentDir, draftOnly: true }).readFile(source).catch(() => {
             throw new Rejected('Cannot read the sandboxed draft at .pi-customize/' + name);
           });
           return text(bytes, maxBytes);

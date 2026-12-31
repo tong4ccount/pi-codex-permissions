@@ -18,6 +18,7 @@ function assertGrants(cwd, ...extra) {
     const writes = config.split('\n').filter(line => line.endsWith(' = "write"'));
     const expected = [cwd, ...extra.map(name => join(cwd, name))];
     assert.deepEqual(writes, expected.map(path => JSON.stringify(path) + ' = "write"'));
+    assert.ok(config.includes('"/" = "read"'));
     assert.ok(config.endsWith('[permissions.pi.network]\nenabled = ' + network));
   }
 }
@@ -40,19 +41,32 @@ test('metadata grants skip symlinks, dangling links and worktree pointer files',
   assertGrants(cwd, '.codex');
 });
 
+test('Codex isolates a workspace with a redirected .codex directory by refusing sandbox setup', async t => {
+  const dir = await mkdtemp('/tmp/pi-codex-link-');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cwd = join(dir, 'work');
+  await mkdir(cwd);
+  await writeFile(join(dir, 'canary'), 'unchanged');
+  await symlink(dir, join(cwd, '.codex'));
+  // The file adapter rejects the redirect before launch. Exercise Codex
+  // independently: its protected mount cannot cross a writable symlink.
+  await assert.rejects(fileOps(cwd).writeFile(join(cwd, '.codex/canary'), 'oops'), /symlink/);
+  const attempt = await run(cwd, [...shell, 'echo bad > .codex/canary']);
+  assert.notEqual(attempt.exitCode, 0);
+  assert.match(attempt.stderr, /\.codex.*crosses writable symlink/);
+  assert.equal(await readFile(join(dir, 'canary'), 'utf8'), 'unchanged');
+});
+
 test('Codex isolates workspace writes, host files, network and credentials', async t => {
   const dir = await mkdtemp('/tmp/pi-codex-test-');
   t.after(() => rm(dir, { recursive: true, force: true }));
   const cwd = dir + '/work';
   await mkdir(cwd);
-  await symlink(dir, join(cwd, '.codex'));
   await writeFile(dir + '/secret', 'private');
   await symlink(dir + '/secret', cwd + '/link');
   const ops = fileOps(cwd);
-  await assert.rejects(ops.readFile(cwd + '/link'));
-  await assert.rejects(ops.writeFile(cwd + '/link', 'oops'));
-  await assert.rejects(ops.writeFile(cwd + '/.codex/secret', 'oops'));
-  await rm(join(cwd, '.codex'));
+  assert.equal((await ops.readFile(cwd + '/link')).toString(), 'private');
+  await assert.rejects(ops.writeFile(cwd + '/link', 'oops'), /unlinked file/);
   for (const name of ['.pi', '.git', '.codex']) {
     const path = join(cwd, name, 'draft.md');
     await ops.mkdir(join(cwd, name));
@@ -67,9 +81,7 @@ test('Codex isolates workspace writes, host files, network and credentials', asy
     assert.equal(result.exitCode === 0, network, result.stderr);
     if (!network) assert.match(result.stderr, /Operation not permitted/);
     if (wsl) {
-      const check = network
-        ? 'test -s /etc/resolv.conf && test -r /etc/resolv.conf && ! test -w /etc/resolv.conf'
-        : '! test -r /mnt/wsl/resolv.conf';
+      const check = 'test -s /etc/resolv.conf && test -r /etc/resolv.conf && ! test -w /etc/resolv.conf';
       const dns = await run(cwd, [...shell, check], { network });
       assert.equal(dns.exitCode, 0, 'Unexpected WSL resolver access: ' + dns.stderr);
     }

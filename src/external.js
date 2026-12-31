@@ -98,7 +98,7 @@ function snapshot(event, cwd, tool) {
 
 // This mediates dispatch only. Extensions already run in Pi's trusted process.
 export function registerToolGate(pi, { adapterPath, configFile, approvalSignal, revision, workspace,
-  approvalMode, evidence, assess = guardian }) {
+  approvalMode, evidence, assess = guardian, confirm }) {
   let queue = Promise.resolve();
   pi.on('tool_call', async (event, ctx) => {
     try {
@@ -150,7 +150,8 @@ export function registerToolGate(pi, { adapterPath, configFile, approvalSignal, 
         const pending = queue.then(() => {
           current();
           const prompt = externalPrompt(call, ctx.mode);
-          return ctx.ui.confirm(prompt.title, prompt.message, { signal, timeout: 90000 });
+          return confirm ? confirm(ctx, prompt, signal, current) :
+            ctx.ui.confirm(prompt.title, prompt.message, { signal, timeout: 90000 });
         });
         queue = pending.then(() => {}, () => {});
         if (await pending !== true) return block('External tool permission denied');
