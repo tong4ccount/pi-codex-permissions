@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const files = ['index.ts', 'src/bridge.js', 'src/catalog.mjs', 'src/external.js', 'src/guardian.js',
+const files = ['index.ts', 'src/bridge.js', 'src/catalog.mjs', 'src/customize.js', 'src/external.js', 'src/guardian.js',
   'src/permissions.js', 'src/policy.js', 'src/prompts.js', 'src/review.js', 'src/sandbox.js',
   'package.json', 'package-lock.json', 'README.md', 'LICENSE'];
 

@@ -146,6 +146,66 @@ and text-direction overrides are escaped for display. The client controls
 width, scrolling and buttons; check the last line and the ends of long lines
 before approving. This changes presentation only, not what runs or who reviews.
 
+## Global customization
+
+The sandbox never gets write access to your Pi profile. Instead, the agent
+can draft Markdown inside the workspace. While Pi is idle, **you** run
+`/apply-customization` with the destination relative to the active agent
+directory (normally `~/.pi/agent`). Review the exact text and path in the
+confirmation dialog. Only approve if you trust the change across projects.
+
+| Workspace draft | Command in Pi | Effect |
+| --- | --- | --- |
+| `.pi-customize/AGENTS.md` | `/apply-customization AGENTS.md` | Append instructions, never replace existing text |
+| `.pi-customize/prompts/demo.md` | `/apply-customization prompts/demo.md` | Create or replace one prompt template |
+| `.pi-customize/skills/demo/SKILL.md` | `/apply-customization skills/demo/SKILL.md` | Create or replace one skill description |
+
+This is an interactive command, **not a model-callable tool**. Even in
+**Approve for me**, it requires a separate confirmation every time. The
+extension reads the draft in the sandbox, checks both files again before
+applying, and does not grant the model general profile access. For replacements
+the dialog includes both versions. Switching modes, changing sessions, or
+declining cancels the request. Run `/reload` after approval. Drafts stay in
+your workspace; ignore `/.pi-customize/` in other projects or remove drafts
+when finished. Never include credentials.
+
+Use lowercase letters, digits and hyphens in names (start with a letter or
+digit, up to 64 characters). Drafts must be nonempty UTF-8 Markdown of at
+most 12,000 bytes with LF line endings, no tabs or hidden controls. The same
+limits apply to existing files being replaced. Global instructions are limited
+to 128 KiB after appending. Linked targets, executable files and group- or
+world-writable destinations are rejected. New and updated files are private
+to the user. Do not edit the destination concurrently from other applications.
+
+No scripts, extensions, settings, authentication files or permission policies
+are accepted. Develop executable extensions in the workspace, then review
+and install them separately from a trusted terminal.
+
+## Workspace metadata and Git
+
+Project-local `.pi` inherits the workspace write grant. Codex 0.180.0 protects
+`.git` and `.codex` by default, so the adapter explicitly requests writes to
+those two top-level directories, including when they do not yet exist.
+These permissions apply to all sandboxed commands and file tools, not just
+Git. No Git-specific approval or unsandboxed retry is involved. Network
+access still requires a separate approval.
+
+The adapter skips explicit grants for symlinks and non-directories, including
+`.git` pointer files. It does not grant access to an external Git directory
+for a linked worktree. Git does not inherit your global identity or credentials.
+The grants do not extend to your home directory or installed Pi profile.
+
+Review changes to project extensions, Git hooks and configuration before
+loading them on the host. External tool approvals govern individual calls,
+not code that runs when Pi loads an extension or a host Git command runs a hook.
+
+To check the current source profile before deploying, run
+`node scripts/check-git.mjs` in a trusted terminal. It tests workspace and
+metadata writes separately from Git status, initialization, staging, committing,
+branch creation and worktree creation. It uses disposable fixtures under
+`/tmp`, never your current repository or remotes. It runs the same sandbox
+adapter as the extension and exits unsuccessfully if any check fails.
+
 ## External tools
 
 In **Approve for me**, the following user-installed tools are eligible for
@@ -295,11 +355,11 @@ No billing exemption is assumed for the experimental endpoint.
   model providers, or every possible host-side action. Use trusted projects and
   trusted extensions only. Do not combine with another Bash override.
 - The workspace is readable and writable, including any secrets stored there.
-  Top-level .git, .pi and .codex are configured read-only. The sandbox also
+  Native Codex restrictions still apply. The sandbox also
   exposes Codex's minimal system paths, Codex binaries and the Node bin directory.
   It does not inherit the host shell's environment or initialization scripts.
   Some development tools will need additional paths; user home caches, global
-  temporary writes and Git commits are not supported by this prototype.
+  temporary writes and global Git configuration are not exposed.
 - File operations use Python inside the sandbox; reads are capped at 16 MiB.
   Bash defaults to 120 seconds. Startup overhead includes one Codex process
   per operation. There is no unsandboxed fallback.

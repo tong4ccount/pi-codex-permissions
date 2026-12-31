@@ -6,6 +6,7 @@ import {
   createEditToolDefinition, getAgentDir, type ExtensionAPI,
 } from '@earendil-works/pi-coding-agent';
 import { registerPermissions } from './src/permissions.js';
+import { registerCustomization } from './src/customize.js';
 import { registerToolGate } from './src/external.js';
 import { bashOps, fileOps, workspace } from './src/sandbox.js';
 
@@ -42,6 +43,9 @@ export default function permissions(pi: ExtensionAPI) {
   });
   pi.on('agent_end', () => { userRequest = ''; recentTools.length = 0; revision++; });
 
+  registerCustomization(pi, {
+    agentDir: getAgentDir(), workspace: work, approvalSignal, revision: () => revision,
+  });
   registerToolGate(pi, {
     adapterPath: fileURLToPath(import.meta.url), configFile, approvalSignal, approvalMode,
     evidence: () => ({ userRequest, recentTools: recentTools.slice() }),
@@ -61,7 +65,7 @@ export default function permissions(pi: ExtensionAPI) {
     description: 'Bash in the Codex workspace sandbox. Network disabled by default. Timeout defaults to 120 seconds.',
     promptGuidelines: [
       'Use network:true and a short reason when network is needed. No automatic retries. Respect denials.',
-      'Only the workspace is writable; .git, .pi and .codex are protected. Host shell settings are not inherited.',
+      'Writes are limited to the workspace and subject to native Codex restrictions. Host shell settings are not inherited.',
     ],
     async execute(id, args, signal, update, ctx) {
       const cwd = work(ctx.cwd);

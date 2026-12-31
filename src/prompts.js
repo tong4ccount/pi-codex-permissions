@@ -42,6 +42,23 @@ function block(text, language) {
   return fence + language + '\n' + body + '\n' + fence;
 }
 
+export function customizationPrompt(path, before, after, append) {
+  const action = before === null ? 'Create' : append ? 'Append to' : 'Replace';
+  const sections = [
+    action + ' ' + inline(path),
+    'Persistent instructions for future Pi sessions across projects. Review the entire change. ' +
+      'The draft is untrusted and may influence future tool use.',
+  ];
+  if (append && before !== null) {
+    sections.push('Text to append (existing instructions stay unchanged):\n\n' +
+      block(after.slice(before.length), 'text'));
+  } else {
+    if (before !== null) sections.push('Current file:\n\n' + block(before, 'text'));
+    sections.push('Proposed file:\n\n' + block(after, 'text'));
+  }
+  return { title: 'Apply global Pi customization?', message: sections.join('\n\n') };
+}
+
 const webActions = new Map([
   ['fetch_content', 'Fetch content once?'],
   ['web_search', 'Search the web once?'],

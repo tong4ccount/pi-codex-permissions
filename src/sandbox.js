@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -37,9 +37,16 @@ export function workspace(cwd, agentDir) {
   return work;
 }
 
-function profile(cwd, network) {
+export function profile(cwd, network) {
   const rules = new Map([[':minimal', 'read'], [vendor, 'read'], [dirname(process.execPath), 'read'],
-    [cwd, 'write'], ...['.pi', '.codex', '.git'].map(p => [join(cwd, p), 'read'])]);
+    [cwd, 'write']]);
+  // Codex protects these names even under a writable root. Include missing
+  // directories for git init, but never grant a symlink or a gitfile's target.
+  for (const name of ['.git', '.codex']) {
+    const path = join(cwd, name);
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (!entry || entry.isDirectory()) rules.set(path, 'write');
+  }
   // WSL links /etc/resolv.conf outside Codex's minimal filesystem. Never
   // grant a path chosen by an arbitrary symlink, or expose the rest of /mnt/wsl.
   if (network === true) {
@@ -59,8 +66,13 @@ function profile(cwd, network) {
 export async function run(cwd, argv, { signal, network = false, input, onData, timeout = 120 } = {}) {
   signal?.throwIfAborted();
   if (workspace(cwd) !== cwd) throw new Error('Workspace changed');
-  return withHome(profile(cwd, network), async (home, env) => {
+  const config = profile(cwd, network);
+  return withHome(config, async (home, env) => {
     signal?.throwIfAborted();
+    // Preparing the private home involved asynchronous filesystem operations.
+    if (workspace(cwd) !== cwd || profile(cwd, network) !== config) {
+      throw new Error('Workspace permissions changed during sandbox setup');
+    }
     env.PATH = dirname(process.execPath) + ':' + env.PATH;
     const args = ['sandbox', '-P', 'pi', '--', '/usr/bin/env', '-C', cwd, ...argv];
     return new Promise((res, reject) => {

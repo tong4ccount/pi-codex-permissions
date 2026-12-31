@@ -4,6 +4,8 @@ coverage/
 
 # Local agent state, configuration and credentials
 /.pi
+/.pi-customize/
+/.customize-test-*/
 /.codex
 /.agents
 /.aws
